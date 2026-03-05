@@ -58,9 +58,9 @@ HEAD_MOTOR_MAP = {
 # Tune these values for your hardware so the robot rests stably when teleop stops.
 SAFE_ARM_POSE = {
     "shoulder_pan": 0.0,
-    "shoulder_lift": -35.0,
-    "elbow_flex": 70.0,
-    "wrist_flex": -35.0,
+    "shoulder_lift": -70.0,
+    "elbow_flex": 100.0,
+    "wrist_flex": -70.0,
     "wrist_roll": 0.0,
     "gripper": 10.0,
 }
@@ -233,11 +233,11 @@ class SimpleTeleopArm:
         self.max_ik_step_deg = 4.0
 
         # Input cleanup to avoid post-release drift from tiny Joy-Con bias.
-        self.deadzone_xyz = 0.02
-        self.deadzone_y = 0.02
-        self.deadzone_roll = 0.04
-        self.deadzone_pitch = 0.04
-        self.idle_freeze_after_s = 0.12
+        self.deadzone_xyz = 0.03
+        self.deadzone_y = 0.03
+        self.deadzone_roll = 0.06
+        self.deadzone_pitch = 0.06
+        self.idle_freeze_after_s = 0.08
         self.last_active_ts = time.time()
 
         # P control target positions, set to zero position
