@@ -313,8 +313,9 @@ class SimpleTeleopArm:
         """Return shortest signed angular difference in degrees ([-180, 180))."""
         return (target - current + 180.0) % 360.0 - 180.0
 
-    def p_control_action(self, robot):
-        obs = robot.get_observation()
+    def p_control_action(self, robot, obs=None):
+        if obs is None:
+            obs = robot.get_observation()
         current = {j: obs[f"{self.prefix}_arm_{j}.pos"] for j in self.joint_map}
         action = {}
 
@@ -366,8 +367,9 @@ class SimpleHeadControl:
             self.target_positions["head_motor_1"] -= self.degree_step
             print(f"[HEAD] head_motor_1: {self.target_positions['head_motor_1']}")
 
-    def p_control_action(self, robot):
-        obs = robot.get_observation()
+    def p_control_action(self, robot, obs=None):
+        if obs is None:
+            obs = robot.get_observation()
         action = {}
         for motor in self.target_positions:
             current = obs.get(f"{HEAD_MOTOR_MAP[motor]}.pos", 0.0)
@@ -546,9 +548,10 @@ def move_all_to_safe_position(robot, left_arm, right_arm, head_control, steps=45
     head_control.target_positions = SAFE_HEAD_POSE.copy()
 
     for _ in range(steps):
-        left_action = left_arm.p_control_action(robot)
-        right_action = right_arm.p_control_action(robot)
-        head_action = head_control.p_control_action(robot)
+        obs = robot.get_observation()
+        left_action = left_arm.p_control_action(robot, obs)
+        right_action = right_arm.p_control_action(robot, obs)
+        head_action = head_control.p_control_action(robot, obs)
         robot.send_action({**left_action, **right_action, **head_action})
         precise_sleep(1.0 / fps)
 
@@ -651,13 +654,16 @@ def main():
             # Handle gripper control - directly use Joy-Con gripper state
             right_arm.target_positions["gripper"] = gripper_right
             left_arm.target_positions["gripper"] = gripper_left
-            
+
             right_arm.handle_joycon_input(pose_right, gripper_right)
-            right_action = right_arm.p_control_action(robot)
             left_arm.handle_joycon_input(pose_left, gripper_left)
-            left_action = left_arm.p_control_action(robot)
             head_control.handle_joycon_input(joycon_left) # Pass joycon_left to head_control
-            head_action = head_control.p_control_action(robot)
+
+            # Single observation read per loop to reduce jitter/stepping.
+            obs = robot.get_observation()
+            right_action = right_arm.p_control_action(robot, obs)
+            left_action = left_arm.p_control_action(robot, obs)
+            head_action = head_control.p_control_action(robot, obs)
 
             base_action = get_joycon_base_action(joycon_right, robot)
             speed_multiplier = get_joycon_speed_control(joycon_right)
@@ -671,8 +677,8 @@ def main():
             action = {**left_action, **right_action, **head_action, **{}, **base_action}
             robot.send_action(action)
 
-            obs = robot.get_observation()
             # log_rerun_data(obs, action)
+            precise_sleep(1.0 / FPS)
     finally:
         try:
             move_all_to_safe_position(robot, left_arm, right_arm, head_control, steps=30, fps=FPS)
