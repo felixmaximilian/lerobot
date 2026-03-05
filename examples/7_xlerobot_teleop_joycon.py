@@ -457,13 +457,22 @@ class SafetyHotkeys:
 
 
 def joycon_safe_combo_pressed(joycon_left, joycon_right):
+    """Reliable safety combo detection.
+
+    Primary combo: hold L + R + (stick buttons)
+    Fallback combo: hold ZL + ZR + (stick buttons)
+    """
     try:
-        return (
-            joycon_left.joycon.get_button_l() == 1
-            and joycon_right.joycon.get_button_r() == 1
-            and joycon_left.joycon.get_button_l_stick() == 1
-            and joycon_right.joycon.get_button_r_stick() == 1
-        )
+        l = joycon_left.joycon.get_button_l() == 1
+        r = joycon_right.joycon.get_button_r() == 1
+        zl = joycon_left.joycon.get_button_zl() == 1
+        zr = joycon_right.joycon.get_button_zr() == 1
+        l3 = joycon_left.joycon.get_button_stick_l_btn() == 1
+        r3 = joycon_right.joycon.get_button_stick_r_btn() == 1
+
+        primary = l and r and l3 and r3
+        fallback = zl and zr and l3 and r3
+        return primary or fallback
     except Exception:
         return False
 
