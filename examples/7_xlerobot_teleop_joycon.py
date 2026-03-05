@@ -69,6 +69,11 @@ SAFE_HEAD_POSE = {
     "head_motor_2": 0.0,
 }
 
+# IK safety / continuity tuning
+IK_X_LIMITS = (0.08, 0.24)
+IK_Y_LIMITS = (0.02, 0.22)
+JOINT_TARGET_STEP_LIMIT_DEG = 3.0  # max target change per control step
+
 class FixedAxesJoyconRobotics(JoyconRobotics):
     def __init__(self, device, **kwargs):
         super().__init__(device, **kwargs)
@@ -258,6 +263,17 @@ class SimpleTeleopArm:
         print(f"[{self.prefix}] Moving to SAFE Position: {self.safe_pos} ......")
         self.target_positions = self.safe_pos.copy()
 
+    @staticmethod
+    def _clamp(value, vmin, vmax):
+        return max(vmin, min(vmax, value))
+
+    @staticmethod
+    def _step_towards(current, target, max_step):
+        delta = target - current
+        if abs(delta) <= max_step:
+            return target
+        return current + max_step * (1 if delta > 0 else -1)
+
     def handle_joycon_input(self, joycon_pose, gripper_state):
         """Handle Joy-Con input, update arm control - based on 6_so100_joycon_ee_control.py"""
         x, y, z, roll_, pitch_, yaw = joycon_pose
@@ -266,8 +282,12 @@ class SimpleTeleopArm:
         pitch = -pitch_ * 60 + 10
         
         # Set coordinates - consistent with 6_so100_joycon_ee_control.py
-        current_x = 0.1629 + x
-        current_y = 0.1131 + z
+        raw_x = 0.1629 + x
+        raw_y = 0.1131 + z
+
+        # Clamp IK workspace to avoid branch/singularity jumps near the edge.
+        current_x = self._clamp(raw_x, IK_X_LIMITS[0], IK_X_LIMITS[1])
+        current_y = self._clamp(raw_y, IK_Y_LIMITS[0], IK_Y_LIMITS[1])
         
         # Calculate roll - consistent with 6_so100_joycon_ee_control.py
         roll = roll_ * 45
@@ -283,13 +303,28 @@ class SimpleTeleopArm:
         # Use inverse kinematics to calculate joint angles - consistent with 6_so100_joycon_ee_control.py
         try:
             joint2_target, joint3_target = self.kinematics.inverse_kinematics(current_x, current_y)
-            self.target_positions["shoulder_lift"] = joint2_target
-            self.target_positions["elbow_flex"] = joint3_target
+
+            # Rate-limit IK targets to keep arm motion continuous and prevent sudden flips.
+            self.target_positions["shoulder_lift"] = self._step_towards(
+                self.target_positions["shoulder_lift"],
+                joint2_target,
+                JOINT_TARGET_STEP_LIMIT_DEG,
+            )
+            self.target_positions["elbow_flex"] = self._step_towards(
+                self.target_positions["elbow_flex"],
+                joint3_target,
+                JOINT_TARGET_STEP_LIMIT_DEG,
+            )
         except Exception as e:
             print(f"[{self.prefix}] IK failed: {e}")
         
         # Set wrist_flex - consistent with 6_so100_joycon_ee_control.py
-        self.target_positions["wrist_flex"] = -self.target_positions["shoulder_lift"] - self.target_positions["elbow_flex"] + pitch
+        wrist_flex_target = -self.target_positions["shoulder_lift"] - self.target_positions["elbow_flex"] + pitch
+        self.target_positions["wrist_flex"] = self._step_towards(
+            self.target_positions["wrist_flex"],
+            wrist_flex_target,
+            JOINT_TARGET_STEP_LIMIT_DEG,
+        )
         
         # Set wrist_roll - consistent with 6_so100_joycon_ee_control.py
         self.target_positions["wrist_roll"] = roll
