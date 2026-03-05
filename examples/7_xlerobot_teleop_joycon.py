@@ -20,6 +20,11 @@ import time
 import numpy as np
 import math
 
+try:
+    from pynput import keyboard as pynput_keyboard
+except Exception:
+    pynput_keyboard = None
+
 from lerobot.robots.xlerobot import XLerobotConfig, XLerobot
 # from lerobot.utils.robot_utils import busy_wait
 from lerobot.utils.robot_utils import precise_sleep
@@ -216,6 +221,17 @@ class SimpleTeleopArm:
             'gripper': 0.0
         }
 
+        # "Safe" parked posture to reduce forward falling when teleop stops.
+        # Tune these values to your specific arm mechanics if needed.
+        self.safe_pos = {
+            'shoulder_pan': 0.0,
+            'shoulder_lift': -35.0,
+            'elbow_flex': 70.0,
+            'wrist_flex': -35.0,
+            'wrist_roll': 0.0,
+            'gripper': 10.0,
+        }
+
     def move_to_zero_position(self, robot):
         print(f"[{self.prefix}] Moving to Zero Position: {self.zero_pos} ......")
         self.target_positions = self.zero_pos.copy()
@@ -230,6 +246,10 @@ class SimpleTeleopArm:
         
         action = self.p_control_action(robot)
         robot.send_action(action)
+
+    def move_to_safe_position(self, robot):
+        print(f"[{self.prefix}] Moving to SAFE Position: {self.safe_pos} ......")
+        self.target_positions = self.safe_pos.copy()
 
     def handle_joycon_input(self, joycon_pose, gripper_state):
         """Handle Joy-Con input, update arm control - based on 6_so100_joycon_ee_control.py"""
@@ -376,6 +396,70 @@ BASE_ACCELERATION_RATE = 2.0  # acceleration slope (speed/second)
 BASE_DECELERATION_RATE = 2.5  # deceleration slope (speed/second)
 BASE_MAX_SPEED = 3.0          # maximum speed multiplier
 
+# Safety hotkeys:
+# - Joy-Con combo: hold L + R + both stick buttons (L3 + R3)
+# - Keyboard combo: Ctrl+Shift+S (if pynput is available)
+SAFE_HOLD_SECONDS = 0.6
+
+
+class SafetyHotkeys:
+    def __init__(self):
+        self.safe_requested = False
+        self._pressed = set()
+        self._listener = None
+
+    def start(self):
+        if pynput_keyboard is None:
+            print("[SAFE] pynput not available; keyboard combo disabled.")
+            return
+
+        def on_press(key):
+            self._pressed.add(key)
+            has_ctrl = any(
+                k in self._pressed
+                for k in [
+                    pynput_keyboard.Key.ctrl,
+                    pynput_keyboard.Key.ctrl_l,
+                    pynput_keyboard.Key.ctrl_r,
+                ]
+            )
+            has_shift = any(
+                k in self._pressed
+                for k in [
+                    pynput_keyboard.Key.shift,
+                    pynput_keyboard.Key.shift_l,
+                    pynput_keyboard.Key.shift_r,
+                ]
+            )
+            has_s = pynput_keyboard.KeyCode.from_char('s') in self._pressed or pynput_keyboard.KeyCode.from_char('S') in self._pressed
+            if has_ctrl and has_shift and has_s:
+                self.safe_requested = True
+                print("[SAFE] Keyboard combo detected (Ctrl+Shift+S)")
+
+        def on_release(key):
+            if key in self._pressed:
+                self._pressed.remove(key)
+
+        self._listener = pynput_keyboard.Listener(on_press=on_press, on_release=on_release)
+        self._listener.daemon = True
+        self._listener.start()
+
+    def stop(self):
+        if self._listener is not None:
+            self._listener.stop()
+
+
+def joycon_safe_combo_pressed(joycon_left, joycon_right):
+    try:
+        return (
+            joycon_left.joycon.get_button_l() == 1
+            and joycon_right.joycon.get_button_r() == 1
+            and joycon_left.joycon.get_button_l_stick() == 1
+            and joycon_right.joycon.get_button_r_stick() == 1
+        )
+    except Exception:
+        return False
+
 def get_joycon_speed_control(joycon):
     """
     Get speed control from Joy-Con - linear acceleration and deceleration
@@ -428,6 +512,20 @@ def get_joycon_speed_control(joycon):
     return current_base_speed
 
 
+def move_all_to_safe_position(robot, left_arm, right_arm, head_control, steps=45, fps=30):
+    print("[SAFE] Moving all actuators to safe posture...")
+    left_arm.move_to_safe_position(robot)
+    right_arm.move_to_safe_position(robot)
+    head_control.move_to_zero_position(robot)
+
+    for _ in range(steps):
+        left_action = left_arm.p_control_action(robot)
+        right_action = right_arm.p_control_action(robot)
+        head_action = head_control.p_control_action(robot)
+        robot.send_action({**left_action, **right_action, **head_action})
+        precise_sleep(1.0 / fps)
+
+
 def main():
     FPS = 30
     
@@ -478,6 +576,10 @@ def main():
     right_arm.move_to_zero_position(robot)
     head_control.move_to_zero_position(robot)
 
+    safety_hotkeys = SafetyHotkeys()
+    safety_hotkeys.start()
+    safe_combo_started_at = None
+
     try:
         while True:
             pose_right, gripper_right, control_button_right = joycon_right.get_control()
@@ -490,6 +592,24 @@ def main():
                 right_arm.move_to_zero_position(robot)
                 left_arm.move_to_zero_position(robot)
                 head_control.move_to_zero_position(robot)
+                continue
+
+            # Joy-Con safety combo: hold L + R + L3 + R3
+            if joycon_safe_combo_pressed(joycon_left, joycon_right):
+                if safe_combo_started_at is None:
+                    safe_combo_started_at = time.time()
+                elif time.time() - safe_combo_started_at >= SAFE_HOLD_SECONDS:
+                    print("[SAFE] Joy-Con combo detected")
+                    move_all_to_safe_position(robot, left_arm, right_arm, head_control, steps=45, fps=FPS)
+                    safe_combo_started_at = None
+                    continue
+            else:
+                safe_combo_started_at = None
+
+            # Keyboard safety combo (Ctrl+Shift+S)
+            if safety_hotkeys.safe_requested:
+                safety_hotkeys.safe_requested = False
+                move_all_to_safe_position(robot, left_arm, right_arm, head_control, steps=45, fps=FPS)
                 continue
 
             # Handle gripper control - directly use Joy-Con gripper state
@@ -518,6 +638,12 @@ def main():
             obs = robot.get_observation()
             # log_rerun_data(obs, action)
     finally:
+        try:
+            move_all_to_safe_position(robot, left_arm, right_arm, head_control, steps=30, fps=FPS)
+        except Exception as e:
+            print(f"[SAFE] Failed to move to safe position during shutdown: {e}")
+
+        safety_hotkeys.stop()
         joycon_right.disconnect()
         joycon_left.disconnect()
         robot.disconnect()
