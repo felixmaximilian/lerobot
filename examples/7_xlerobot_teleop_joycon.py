@@ -71,6 +71,11 @@ SAFE_HEAD_POSE = {
 
 class FixedAxesJoyconRobotics(JoyconRobotics):
     def __init__(self, device, **kwargs):
+        # Protect against race: base class may start update loop before subclass fields are ready.
+        self._custom_ready = False
+        self.joycon_stick_v_0 = 2048
+        self.joycon_stick_h_0 = 2048
+
         super().__init__(device, **kwargs)
         
         # Set different center values for left and right Joy-Cons
@@ -87,8 +92,14 @@ class FixedAxesJoyconRobotics(JoyconRobotics):
         self.gripper_min = 0  # Minimum angle (fully closed)
         self.gripper_max = 90  # Maximum angle (fully open)
         self.last_gripper_button_state = 0  # Record previous frame button state for detecting press events
+
+        self._custom_ready = True
     
     def common_update(self):
+        # If subclass fields are not ready yet, avoid touching custom calibration fields.
+        if not getattr(self, "_custom_ready", False):
+            return getattr(self, "position", [0.0, 0.0, 0.0]), getattr(self, "gripper_state", 0.0), 0
+
         # Modified update logic: joystick only controls fixed axes
         speed_scale = 0.001
         
@@ -578,6 +589,15 @@ def main():
         dof_speed=[2, 2, 2, 1, 1, 1]
     )
     print(f"[MAIN] Left Joy-Con controller connected")
+
+    # Force a clean neutral reference after both Joy-Cons are connected.
+    try:
+        joycon_right.reset_joycon()
+        joycon_left.reset_joycon()
+        precise_sleep(0.3)
+        print("[MAIN] Joy-Con neutral reset complete")
+    except Exception as e:
+        print(f"[MAIN] Joy-Con neutral reset failed: {e}")
 
     # Init the arm and head instances
     obs = robot.get_observation()
