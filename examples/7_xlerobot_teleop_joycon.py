@@ -228,6 +228,9 @@ class SimpleTeleopArm:
         # Set step size
         self.degree_step = 2
         self.xy_step = 0.005
+
+        # IK continuity guard: reject sudden target jumps (prevents forward flip at workspace edge)
+        self.max_ik_jump_deg = 14.0
         
         # P control target positions, set to zero position
         self.target_positions = {
@@ -274,7 +277,9 @@ class SimpleTeleopArm:
         x, y, z, roll_, pitch_, yaw = joycon_pose
         
         # Calculate pitch control - consistent with 6_so100_joycon_ee_control.py
+        # Clamp to avoid sudden wrist-driven dives when IMU pitch spikes/wraps.
         pitch = -pitch_ * 60 + 10
+        pitch = max(-35.0, min(35.0, pitch))
         
         # Set coordinates - consistent with 6_so100_joycon_ee_control.py
         current_x = 0.1629 + x
@@ -294,8 +299,23 @@ class SimpleTeleopArm:
         # Use inverse kinematics to calculate joint angles - consistent with 6_so100_joycon_ee_control.py
         try:
             joint2_target, joint3_target = self.kinematics.inverse_kinematics(current_x, current_y)
-            self.target_positions["shoulder_lift"] = joint2_target
-            self.target_positions["elbow_flex"] = joint3_target
+
+            prev_joint2 = self.target_positions["shoulder_lift"]
+            prev_joint3 = self.target_positions["elbow_flex"]
+            jump2 = abs(joint2_target - prev_joint2)
+            jump3 = abs(joint3_target - prev_joint3)
+
+            # Reject discontinuous IK jumps to prevent the arm from snapping forward/down.
+            if jump2 > self.max_ik_jump_deg or jump3 > self.max_ik_jump_deg:
+                print(
+                    f"[{self.prefix}] IK jump rejected: "
+                    f"d_shoulder={jump2:.1f} d_elbow={jump3:.1f} "
+                    f"target=({joint2_target:.1f},{joint3_target:.1f}) "
+                    f"prev=({prev_joint2:.1f},{prev_joint3:.1f})"
+                )
+            else:
+                self.target_positions["shoulder_lift"] = joint2_target
+                self.target_positions["elbow_flex"] = joint3_target
         except Exception as e:
             print(f"[{self.prefix}] IK failed: {e}")
         
