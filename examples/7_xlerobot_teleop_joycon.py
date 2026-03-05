@@ -54,6 +54,21 @@ HEAD_MOTOR_MAP = {
     "head_motor_2": "head_motor_2",
 }
 
+# ===== Safety posture tuning (degrees) =====
+# Tune these values for your hardware so the robot rests stably when teleop stops.
+SAFE_ARM_POSE = {
+    "shoulder_pan": 0.0,
+    "shoulder_lift": -35.0,
+    "elbow_flex": 70.0,
+    "wrist_flex": -35.0,
+    "wrist_roll": 0.0,
+    "gripper": 10.0,
+}
+SAFE_HEAD_POSE = {
+    "head_motor_1": 0.0,
+    "head_motor_2": 0.0,
+}
+
 class FixedAxesJoyconRobotics(JoyconRobotics):
     def __init__(self, device, **kwargs):
         super().__init__(device, **kwargs)
@@ -222,15 +237,7 @@ class SimpleTeleopArm:
         }
 
         # "Safe" parked posture to reduce forward falling when teleop stops.
-        # Tune these values to your specific arm mechanics if needed.
-        self.safe_pos = {
-            'shoulder_pan': 0.0,
-            'shoulder_lift': -35.0,
-            'elbow_flex': 70.0,
-            'wrist_flex': -35.0,
-            'wrist_roll': 0.0,
-            'gripper': 10.0,
-        }
+        self.safe_pos = SAFE_ARM_POSE.copy()
 
     def move_to_zero_position(self, robot):
         print(f"[{self.prefix}] Moving to Zero Position: {self.zero_pos} ......")
@@ -516,7 +523,7 @@ def move_all_to_safe_position(robot, left_arm, right_arm, head_control, steps=45
     print("[SAFE] Moving all actuators to safe posture...")
     left_arm.move_to_safe_position(robot)
     right_arm.move_to_safe_position(robot)
-    head_control.move_to_zero_position(robot)
+    head_control.target_positions = SAFE_HEAD_POSE.copy()
 
     for _ in range(steps):
         left_action = left_arm.p_control_action(robot)
