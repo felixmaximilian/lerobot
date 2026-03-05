@@ -272,6 +272,57 @@ class SimpleTeleopArm:
         print(f"[{self.prefix}] Moving to SAFE Position: {self.safe_pos} ......")
         self.target_positions = self.safe_pos.copy()
 
+    def _ik_candidates_with_branch(self, x, y):
+        """Return IK candidates (elbow branches) as (shoulder_lift_deg, elbow_flex_deg)."""
+        l1 = self.kinematics.l1
+        l2 = self.kinematics.l2
+
+        theta1_offset = math.atan2(0.028, 0.11257)
+        theta2_offset = math.atan2(0.0052, 0.1349) + theta1_offset
+
+        r = math.sqrt(x**2 + y**2)
+        r_max = l1 + l2
+        if r > r_max:
+            scale_factor = r_max / r
+            x *= scale_factor
+            y *= scale_factor
+            r = r_max
+
+        r_min = abs(l1 - l2)
+        if r < r_min and r > 0:
+            scale_factor = r_min / r
+            x *= scale_factor
+            y *= scale_factor
+            r = r_min
+
+        cos_theta2 = -(r**2 - l1**2 - l2**2) / (2 * l1 * l2)
+        cos_theta2 = max(-1.0, min(1.0, cos_theta2))
+        acos_v = math.acos(cos_theta2)
+
+        beta = math.atan2(y, x)
+        candidates = []
+        # Two elbow branches
+        for theta2 in (math.pi - acos_v, math.pi + acos_v):
+            gamma = math.atan2(l2 * math.sin(theta2), l1 + l2 * math.cos(theta2))
+            theta1 = beta + gamma
+
+            joint2 = theta1 + theta1_offset
+            joint3 = theta2 + theta2_offset
+
+            joint2 = max(-0.1, min(3.45, joint2))
+            joint3 = max(-0.2, min(math.pi, joint3))
+
+            joint2_deg = 90 - math.degrees(joint2)
+            joint3_deg = math.degrees(joint3) - 90
+            candidates.append((joint2_deg, joint3_deg))
+
+        # De-duplicate numerically close candidates
+        uniq = []
+        for c in candidates:
+            if not any(abs(c[0]-u[0]) < 1e-6 and abs(c[1]-u[1]) < 1e-6 for u in uniq):
+                uniq.append(c)
+        return uniq
+
     def handle_joycon_input(self, joycon_pose, gripper_state):
         """Handle Joy-Con input, update arm control - based on 6_so100_joycon_ee_control.py"""
         x, y, z, roll_, pitch_, yaw = joycon_pose
@@ -296,16 +347,25 @@ class SimpleTeleopArm:
         shoulder_pan_target = y * y_scale
         self.target_positions["shoulder_pan"] = max(-170.0, min(170.0, shoulder_pan_target))
         
-        # Use inverse kinematics to calculate joint angles - consistent with 6_so100_joycon_ee_control.py
+        # Use inverse kinematics with branch continuity to avoid elbow-branch flips.
         try:
-            joint2_target, joint3_target = self.kinematics.inverse_kinematics(current_x, current_y)
-
             prev_joint2 = self.target_positions["shoulder_lift"]
             prev_joint3 = self.target_positions["elbow_flex"]
+
+            candidates = self._ik_candidates_with_branch(current_x, current_y)
+            if not candidates:
+                raise RuntimeError("No IK candidates")
+
+            # Pick the branch closest to previous target (continuity criterion)
+            joint2_target, joint3_target = min(
+                candidates,
+                key=lambda c: abs(c[0] - prev_joint2) + abs(c[1] - prev_joint3),
+            )
+
             jump2 = abs(joint2_target - prev_joint2)
             jump3 = abs(joint3_target - prev_joint3)
 
-            # Reject discontinuous IK jumps to prevent the arm from snapping forward/down.
+            # Keep jump guard as safety net for pathological cases
             if jump2 > self.max_ik_jump_deg or jump3 > self.max_ik_jump_deg:
                 print(
                     f"[{self.prefix}] IK jump rejected: "
