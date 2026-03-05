@@ -231,7 +231,15 @@ class SimpleTeleopArm:
 
         # IK continuity guard: limit per-cycle IK target change (prevents flips without getting stuck)
         self.max_ik_step_deg = 4.0
-        
+
+        # Input cleanup to avoid post-release drift from tiny Joy-Con bias.
+        self.deadzone_xyz = 0.02
+        self.deadzone_y = 0.02
+        self.deadzone_roll = 0.04
+        self.deadzone_pitch = 0.04
+        self.idle_freeze_after_s = 0.12
+        self.last_active_ts = time.time()
+
         # P control target positions, set to zero position
         self.target_positions = {
             "shoulder_pan": 0.0,
@@ -330,10 +338,31 @@ class SimpleTeleopArm:
                 uniq.append(c)
         return uniq
 
-    def handle_joycon_input(self, joycon_pose, gripper_state):
+    @staticmethod
+    def _apply_deadzone(v, dz):
+        return 0.0 if abs(v) < dz else v
+
+    def handle_joycon_input(self, joycon_pose, gripper_state, obs=None, now=None):
         """Handle Joy-Con input, update arm control - based on 6_so100_joycon_ee_control.py"""
         x, y, z, roll_, pitch_, yaw = joycon_pose
-        
+        now = time.time() if now is None else now
+
+        # Remove tiny resting-stick/IMU bias so release actually stops.
+        x = self._apply_deadzone(x, self.deadzone_xyz)
+        y = self._apply_deadzone(y, self.deadzone_y)
+        z = self._apply_deadzone(z, self.deadzone_xyz)
+        roll_ = self._apply_deadzone(roll_, self.deadzone_roll)
+        pitch_ = self._apply_deadzone(pitch_, self.deadzone_pitch)
+
+        is_active = any(abs(v) > 0 for v in (x, y, z, roll_, pitch_))
+        if is_active:
+            self.last_active_ts = now
+        elif obs is not None and (now - self.last_active_ts) >= self.idle_freeze_after_s:
+            # Freeze targets to current pose after a short idle window.
+            for j in ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll"):
+                self.target_positions[j] = obs[f"{self.prefix}_arm_{j}.pos"]
+            return
+
         # Calculate pitch control - consistent with 6_so100_joycon_ee_control.py
         # Clamp to avoid sudden wrist-driven dives when IMU pitch spikes/wraps.
         pitch = -pitch_ * 60 + 10
@@ -740,12 +769,14 @@ def main():
             right_arm.target_positions["gripper"] = gripper_right
             left_arm.target_positions["gripper"] = gripper_left
 
-            right_arm.handle_joycon_input(pose_right, gripper_right)
-            left_arm.handle_joycon_input(pose_left, gripper_left)
-            head_control.handle_joycon_input(joycon_left) # Pass joycon_left to head_control
-
             # Single observation read per loop to reduce jitter/stepping.
             obs = robot.get_observation()
+            now = time.time()
+
+            right_arm.handle_joycon_input(pose_right, gripper_right, obs=obs, now=now)
+            left_arm.handle_joycon_input(pose_left, gripper_left, obs=obs, now=now)
+            head_control.handle_joycon_input(joycon_left) # Pass joycon_left to head_control
+
             right_action = right_arm.p_control_action(robot, obs)
             left_action = left_arm.p_control_action(robot, obs)
             head_action = head_control.p_control_action(robot, obs)
