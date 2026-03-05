@@ -272,6 +272,13 @@ class SimpleTeleopArm:
         print(f"[{self.prefix}] Moving to SAFE Position: {self.safe_pos} ......")
         self.target_positions = self.safe_pos.copy()
 
+    @staticmethod
+    def _step_towards(current, target, max_step):
+        delta = target - current
+        if abs(delta) <= max_step:
+            return target
+        return current + max_step * (1 if delta > 0 else -1)
+
     def _ik_candidates_with_branch(self, x, y):
         """Return IK candidates (elbow branches) as (shoulder_lift_deg, elbow_flex_deg)."""
         l1 = self.kinematics.l1
