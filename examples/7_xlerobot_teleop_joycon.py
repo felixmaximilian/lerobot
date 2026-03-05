@@ -229,8 +229,8 @@ class SimpleTeleopArm:
         self.degree_step = 2
         self.xy_step = 0.005
 
-        # IK continuity guard: reject sudden target jumps (prevents forward flip at workspace edge)
-        self.max_ik_jump_deg = 14.0
+        # IK continuity guard: limit per-cycle IK target change (prevents flips without getting stuck)
+        self.max_ik_step_deg = 4.0
         
         # P control target positions, set to zero position
         self.target_positions = {
@@ -362,20 +362,18 @@ class SimpleTeleopArm:
                 key=lambda c: abs(c[0] - prev_joint2) + abs(c[1] - prev_joint3),
             )
 
-            jump2 = abs(joint2_target - prev_joint2)
-            jump3 = abs(joint3_target - prev_joint3)
-
-            # Keep jump guard as safety net for pathological cases
-            if jump2 > self.max_ik_jump_deg or jump3 > self.max_ik_jump_deg:
-                print(
-                    f"[{self.prefix}] IK jump rejected: "
-                    f"d_shoulder={jump2:.1f} d_elbow={jump3:.1f} "
-                    f"target=({joint2_target:.1f},{joint3_target:.1f}) "
-                    f"prev=({prev_joint2:.1f},{prev_joint3:.1f})"
-                )
-            else:
-                self.target_positions["shoulder_lift"] = joint2_target
-                self.target_positions["elbow_flex"] = joint3_target
+            # Never hard-reject IK jumps (that causes lock-up at boundary).
+            # Instead move toward the selected branch target with a bounded step.
+            self.target_positions["shoulder_lift"] = self._step_towards(
+                prev_joint2,
+                joint2_target,
+                self.max_ik_step_deg,
+            )
+            self.target_positions["elbow_flex"] = self._step_towards(
+                prev_joint3,
+                joint3_target,
+                self.max_ik_step_deg,
+            )
         except Exception as e:
             print(f"[{self.prefix}] IK failed: {e}")
         
