@@ -70,8 +70,8 @@ SAFE_HEAD_POSE = {
 }
 
 # IK safety / continuity tuning
-IK_X_LIMITS = (0.06, 0.24)
-IK_Y_LIMITS = (-0.03, 0.22)
+IK_X_LIMITS = (0.08, 0.24)
+IK_Y_LIMITS = (0.02, 0.22)
 JOINT_TARGET_STEP_LIMIT_DEG = 3.0  # max target change per control step
 
 class FixedAxesJoyconRobotics(JoyconRobotics):
