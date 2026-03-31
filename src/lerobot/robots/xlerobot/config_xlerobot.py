@@ -55,6 +55,27 @@ class XLerobotConfig(RobotConfig):
     port2: str = "/dev/ttyACM1"  # port to connect to the bus (same as lekiwi setup)
     disable_torque_on_disconnect: bool = True
 
+    # Move to a safer posture before disconnect to avoid arms dropping from arbitrary poses.
+    park_on_disconnect: bool = True
+    park_steps: int = 30
+    park_fps: int = 30
+    safe_arm_pose_deg: dict[str, float] = field(
+        default_factory=lambda: {
+            "shoulder_pan": 0.0,
+            "shoulder_lift": -70.0,
+            "elbow_flex": 100.0,
+            "wrist_flex": -70.0,
+            "wrist_roll": 0.0,
+            "gripper": 10.0,
+        }
+    )
+    safe_head_pose_deg: dict[str, float] = field(
+        default_factory=lambda: {
+            "head_motor_1": 0.0,
+            "head_motor_2": 0.0,
+        }
+    )
+
     # `max_relative_target` limits the magnitude of the relative positional target vector for safety purposes.
     # Set this to a positive scalar to have the same value for all motors, or a list that is the same length as
     # the number of motors in your follower arms.

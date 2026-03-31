@@ -681,6 +681,45 @@ class XLerobot(Robot):
             **base_goal_vel,
         }
 
+    def _move_to_safe_position(self, steps: int | None = None, fps: int | None = None) -> None:
+        """Move arms/head to configured safe posture before disconnect."""
+        steps = self.config.park_steps if steps is None else steps
+        fps = self.config.park_fps if fps is None else fps
+        if steps <= 0 or fps <= 0:
+            return
+
+        obs = self.get_observation()
+
+        target = {}
+        for side in ("left", "right"):
+            for joint, value in self.config.safe_arm_pose_deg.items():
+                target[f"{side}_arm_{joint}.pos"] = float(value)
+
+        for motor, value in self.config.safe_head_pose_deg.items():
+            target[f"{motor}.pos"] = float(value)
+
+        target["x.vel"] = 0.0
+        target["y.vel"] = 0.0
+        target["theta.vel"] = 0.0
+
+        current = {
+            k: float(obs.get(k, target[k]))
+            for k in target
+            if k.endswith(".pos")
+        }
+
+        for i in range(1, steps + 1):
+            alpha = i / steps
+            action = {
+                k: current[k] + alpha * (target[k] - current[k])
+                for k in current
+            }
+            action["x.vel"] = 0.0
+            action["y.vel"] = 0.0
+            action["theta.vel"] = 0.0
+            self.send_action(action)
+            precise_sleep(1.0 / fps)
+
     def stop_base(self):
         self.bus2.sync_write("Goal_Velocity", dict.fromkeys(self.base_motors, 0), num_retry=5)
         logger.info("Base motors stopped")
@@ -690,6 +729,13 @@ class XLerobot(Robot):
             raise DeviceNotConnectedError(f"{self} is not connected.")
 
         self.stop_base()
+
+        if self.config.park_on_disconnect:
+            try:
+                self._move_to_safe_position()
+            except Exception as e:
+                logger.warning("Failed to move to safe position before disconnect: %s", e)
+
         self.bus1.disconnect(self.config.disable_torque_on_disconnect)
         self.bus2.disconnect(self.config.disable_torque_on_disconnect)
         for cam in self.cameras.values():
