@@ -229,6 +229,9 @@ class JoyconTeleop(Teleoperator):
             *(f"{v}.pos" for v in RIGHT_JOINT_MAP.values()),
             "head_motor_1.pos",
             "head_motor_2.pos",
+            "x.vel",
+            "y.vel",
+            "theta.vel",
         ]
         return {k: float for k in keys}
 
@@ -285,6 +288,11 @@ class JoyconTeleop(Teleoperator):
 
         action["head_motor_1.pos"] = float(self.head_targets["head_motor_1"])
         action["head_motor_2.pos"] = float(self.head_targets["head_motor_2"])
+
+        # Keep base stationary by default so action schema matches xlerobot action_features.
+        action["x.vel"] = 0.0
+        action["y.vel"] = 0.0
+        action["theta.vel"] = 0.0
 
         self._last_poll = time.time()
         return action
