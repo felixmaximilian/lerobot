@@ -296,6 +296,48 @@ class XLerobot(Robot):
         print("Calibration saved to", self.calibration_fpath)
         
 
+    def _enable_torque_with_retries(self, bus, motors: list[str], bus_name: str, attempts: int = 4) -> None:
+        """Enable torque motor-by-motor with retries for transient bus glitches.
+
+        Raises the last error if a motor still fails after all attempts.
+        """
+        for motor in motors:
+            last_error = None
+            for attempt in range(1, attempts + 1):
+                try:
+                    bus.enable_torque(motors=[motor], num_retry=1)
+                    if attempt > 1:
+                        logger.warning(
+                            "[%s] torque enable recovered for %s on attempt %d/%d",
+                            bus_name,
+                            motor,
+                            attempt,
+                            attempts,
+                        )
+                    last_error = None
+                    break
+                except Exception as e:
+                    last_error = e
+                    logger.warning(
+                        "[%s] torque enable failed for %s (attempt %d/%d): %s",
+                        bus_name,
+                        motor,
+                        attempt,
+                        attempts,
+                        e,
+                    )
+                    # brief reset pulse can recover sporadic 'no status packet' states
+                    try:
+                        bus.disable_torque(motors=[motor], num_retry=0)
+                    except Exception:
+                        pass
+                    time.sleep(0.06 * attempt)
+
+            if last_error is not None:
+                raise ConnectionError(
+                    f"[{bus_name}] failed to enable torque for motor '{motor}' after {attempts} attempts"
+                ) from last_error
+
     def configure(self):
         # Set-up arm actuators (position mode)
         # We assume that at connection time, arm is in a rest position,
@@ -338,8 +380,16 @@ class XLerobot(Robot):
             self.bus2.write("Operating_Mode", name, OperatingMode.VELOCITY.value)
         
         
-        self.bus1.enable_torque()
-        self.bus2.enable_torque()
+        self._enable_torque_with_retries(
+            self.bus1,
+            [*self.left_arm_motors, *self.head_motors],
+            bus_name="bus1",
+        )
+        self._enable_torque_with_retries(
+            self.bus2,
+            [*self.right_arm_motors, *self.base_motors],
+            bus_name="bus2",
+        )
         
 
     def setup_motors(self) -> None:
