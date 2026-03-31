@@ -121,6 +121,7 @@ from lerobot.teleoperators import (  # noqa: F401
     bi_openarm_leader,
     bi_so_leader,
     homunculus,
+    joycon,
     koch_leader,
     make_teleoperator_from_config,
     omx_leader,
