@@ -17,6 +17,7 @@
 import builtins
 import logging
 import math
+import traceback
 from collections import deque
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, TypedDict
@@ -566,12 +567,14 @@ class PI05Pytorch(nn.Module):  # see openpi `PI0Pytorch`
         # Initialize gradient checkpointing flag
         self.gradient_checkpointing_enabled = False
 
-        # Compile model if requested
+        # Temporarily disable torch.compile for PI05.
+        # The current inference path can fail at runtime with `name 'torch' is not defined`
+        # inside the compiled execution stack, so prefer correctness over speed.
         if config.compile_model:
-            torch.set_float32_matmul_precision("high")
-            self.sample_actions = torch.compile(self.sample_actions, mode=config.compile_mode)
-            # Also compile the main forward pass used during training
-            self.forward = torch.compile(self.forward, mode=config.compile_mode)
+            logging.warning(
+                "PI05 torch.compile requested with mode=%s, but compile is temporarily disabled for stability",
+                config.compile_mode,
+            )
 
         msg = """An incorrect transformer version is used, please create an issue on https://github.com/huggingface/lerobot/issues"""
 
@@ -788,11 +791,24 @@ class PI05Pytorch(nn.Module):  # see openpi `PI0Pytorch`
         **kwargs: Unpack[ActionSelectKwargs],
     ) -> Tensor:
         """Do a full inference forward and compute the action."""
+        logger = logging.getLogger(__name__)
+
         if num_steps is None:
             num_steps = self.config.num_inference_steps
 
         bsize = tokens.shape[0]
         device = tokens.device
+
+        logger.info(
+            "PI05 sample_actions start | num_steps=%s | bsize=%s | device=%s | rtc_enabled=%s | gradient_checkpointing_enabled=%s | training=%s | compile_model=%s",
+            num_steps,
+            bsize,
+            device,
+            self._rtc_enabled(),
+            self.gradient_checkpointing_enabled,
+            self.training,
+            self.config.compile_model,
+        )
 
         if noise is None:
             # Sample noise with padded dimension as expected by action_in_proj
@@ -803,6 +819,15 @@ class PI05Pytorch(nn.Module):  # see openpi `PI0Pytorch`
             )  # Use config max_action_dim for internal processing
             noise = self.sample_noise(actions_shape, device)
 
+        logger.debug(
+            "PI05 sample_actions inputs | noise_shape=%s | tokens_shape=%s | masks_shape=%s | image_count=%s | image_shapes=%s",
+            tuple(noise.shape),
+            tuple(tokens.shape),
+            tuple(masks.shape),
+            len(images),
+            [tuple(img.shape) for img in images],
+        )
+
         prefix_embs, prefix_pad_masks, prefix_att_masks = self.embed_prefix(images, img_masks, tokens, masks)
         prefix_att_2d_masks = make_att_2d_masks(prefix_pad_masks, prefix_att_masks)
         prefix_position_ids = torch.cumsum(prefix_pad_masks, dim=1) - 1
@@ -810,13 +835,24 @@ class PI05Pytorch(nn.Module):  # see openpi `PI0Pytorch`
         prefix_att_2d_masks_4d = self._prepare_attention_masks_4d(prefix_att_2d_masks)
         self.paligemma_with_expert.paligemma.language_model.config._attn_implementation = "eager"  # noqa: SLF001
 
-        _, past_key_values = self.paligemma_with_expert.forward(
-            attention_mask=prefix_att_2d_masks_4d,
-            position_ids=prefix_position_ids,
-            past_key_values=None,
-            inputs_embeds=[prefix_embs, None],
-            use_cache=True,
-        )
+        try:
+            _, past_key_values = self.paligemma_with_expert.forward(
+                attention_mask=prefix_att_2d_masks_4d,
+                position_ids=prefix_position_ids,
+                past_key_values=None,
+                inputs_embeds=[prefix_embs, None],
+                use_cache=True,
+            )
+        except Exception as e:
+            logger.exception(
+                "PI05 prefix forward failed | error_type=%s | error=%s | prefix_embs_shape=%s | prefix_mask_shape=%s | position_ids_shape=%s",
+                type(e).__name__,
+                e,
+                tuple(prefix_embs.shape),
+                tuple(prefix_att_2d_masks_4d.shape),
+                tuple(prefix_position_ids.shape),
+            )
+            raise
 
         dt = -1.0 / num_steps
 
@@ -824,6 +860,16 @@ class PI05Pytorch(nn.Module):  # see openpi `PI0Pytorch`
         for step in range(num_steps):
             time = 1.0 + step * dt
             time_tensor = torch.tensor(time, dtype=torch.float32, device=device).expand(bsize)
+
+            logger.info(
+                "PI05 denoise step start | step=%s/%s | time=%s | x_t_shape=%s | x_t_dtype=%s | x_t_device=%s",
+                step + 1,
+                num_steps,
+                time,
+                tuple(x_t.shape),
+                x_t.dtype,
+                x_t.device,
+            )
 
             def denoise_step_partial_call(input_x_t, current_timestep=time_tensor):
                 return self.denoise_step(
@@ -833,27 +879,49 @@ class PI05Pytorch(nn.Module):  # see openpi `PI0Pytorch`
                     timestep=current_timestep,
                 )
 
-            if self._rtc_enabled():
-                inference_delay = kwargs.get("inference_delay")
-                prev_chunk_left_over = kwargs.get("prev_chunk_left_over")
-                execution_horizon = kwargs.get("execution_horizon")
+            try:
+                if self._rtc_enabled():
+                    inference_delay = kwargs.get("inference_delay")
+                    prev_chunk_left_over = kwargs.get("prev_chunk_left_over")
+                    execution_horizon = kwargs.get("execution_horizon")
 
-                v_t = self.rtc_processor.denoise_step(
-                    x_t=x_t,
-                    prev_chunk_left_over=prev_chunk_left_over,
-                    inference_delay=inference_delay,
-                    time=time,
-                    original_denoise_step_partial=denoise_step_partial_call,
-                    execution_horizon=execution_horizon,
+                    v_t = self.rtc_processor.denoise_step(
+                        x_t=x_t,
+                        prev_chunk_left_over=prev_chunk_left_over,
+                        inference_delay=inference_delay,
+                        time=time,
+                        original_denoise_step_partial=denoise_step_partial_call,
+                        execution_horizon=execution_horizon,
+                    )
+                else:
+                    v_t = denoise_step_partial_call(x_t)
+            except Exception as e:
+                logger.exception(
+                    "PI05 denoise step failed | step=%s/%s | time=%s | error_type=%s | error=%s | torch_in_globals=%s | torch_module=%s",
+                    step + 1,
+                    num_steps,
+                    time,
+                    type(e).__name__,
+                    e,
+                    "torch" in globals(),
+                    globals().get("torch"),
                 )
-            else:
-                v_t = denoise_step_partial_call(x_t)
+                logger.error(
+                    "PI05 denoise failure context | compile_model=%s | gradient_checkpointing_enabled=%s | rtc_enabled=%s | kwargs_keys=%s",
+                    self.config.compile_model,
+                    self.gradient_checkpointing_enabled,
+                    self._rtc_enabled(),
+                    sorted(kwargs.keys()),
+                )
+                logger.error("PI05 denoise traceback:\n%s", traceback.format_exc())
+                raise
 
             x_t = x_t + dt * v_t
 
             if self.rtc_processor is not None and self.rtc_processor.is_debug_enabled():
                 self.rtc_processor.track(time=time, x_t=x_t, v_t=v_t)
 
+        logger.info("PI05 sample_actions done | output_shape=%s | output_dtype=%s", tuple(x_t.shape), x_t.dtype)
         return x_t
 
     def denoise_step(
@@ -864,6 +932,15 @@ class PI05Pytorch(nn.Module):  # see openpi `PI0Pytorch`
         timestep,
     ):
         """Apply one denoising step of the noise `x_t` at a given timestep."""
+        logger = logging.getLogger(__name__)
+        logger.debug(
+            "PI05 denoise_step enter | x_t_shape=%s | timestep_shape=%s | timestep_dtype=%s | torch_in_globals=%s",
+            tuple(x_t.shape),
+            tuple(timestep.shape),
+            timestep.dtype,
+            "torch" in globals(),
+        )
+
         suffix_embs, suffix_pad_masks, suffix_att_masks, adarms_cond = self.embed_suffix(x_t, timestep)
 
         suffix_len = suffix_pad_masks.shape[1]

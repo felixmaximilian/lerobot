@@ -28,6 +28,7 @@ import logging
 import pickle  # nosec
 import threading
 import time
+import traceback
 from concurrent import futures
 from dataclasses import asdict
 from pprint import pformat
@@ -263,7 +264,34 @@ class PolicyServer(services_pb2_grpc.AsyncInferenceServicer):
             return services_pb2.Empty()
 
         except Exception as e:
-            self.logger.error(f"Error in StreamActions: {e}")
+            obs_timestep = None
+            try:
+                obs_timestep = obs.get_timestep()
+            except Exception:
+                pass
+
+            self.logger.exception(
+                "Error in StreamActions | obs_timestep=%s | policy_type=%s | device=%s | actions_per_chunk=%s | error_type=%s | error=%s",
+                obs_timestep,
+                self.policy_type,
+                self.device,
+                self.actions_per_chunk,
+                type(e).__name__,
+                e,
+            )
+
+            if self.policy is not None:
+                try:
+                    self.logger.error(
+                        "Policy context | class=%s | module=%s | config=%s",
+                        self.policy.__class__.__name__,
+                        self.policy.__class__.__module__,
+                        getattr(self.policy, "config", None),
+                    )
+                except Exception:
+                    self.logger.error("Failed to log policy context", exc_info=True)
+
+            self.logger.error("StreamActions traceback:\n%s", traceback.format_exc())
 
             return services_pb2.Empty()
 
