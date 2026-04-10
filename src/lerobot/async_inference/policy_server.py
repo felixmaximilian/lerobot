@@ -90,6 +90,7 @@ class PolicyServer(services_pb2_grpc.AsyncInferenceServicer):
         self.policy = None
         self.preprocessor: PolicyProcessorPipeline[dict[str, Any], dict[str, Any]] | None = None
         self.postprocessor: PolicyProcessorPipeline[PolicyAction, PolicyAction] | None = None
+        self._loaded_policy_signature: dict[str, Any] | None = None
 
     @property
     def running(self):
@@ -107,6 +108,14 @@ class PolicyServer(services_pb2_grpc.AsyncInferenceServicer):
 
         with self._predicted_timesteps_lock:
             self._predicted_timesteps = set()
+
+    def _policy_signature(self, policy_specs: RemotePolicyConfig) -> dict[str, Any]:
+        return {
+            "policy_type": policy_specs.policy_type,
+            "pretrained_name_or_path": policy_specs.pretrained_name_or_path,
+            "device": policy_specs.device,
+            "rename_map": dict(policy_specs.rename_map),
+        }
 
     def Ready(self, request, context):  # noqa: N802
         client_id = context.peer()
@@ -149,6 +158,22 @@ class PolicyServer(services_pb2_grpc.AsyncInferenceServicer):
         self.lerobot_features = policy_specs.lerobot_features
         self.actions_per_chunk = policy_specs.actions_per_chunk
 
+        requested_signature = self._policy_signature(policy_specs)
+
+        if (
+            self.policy is not None
+            and self.preprocessor is not None
+            and self.postprocessor is not None
+            and self._loaded_policy_signature == requested_signature
+        ):
+            self.logger.info(
+                "Reusing already loaded policy | policy_type=%s | pretrained=%s | device=%s",
+                self.policy_type,
+                policy_specs.pretrained_name_or_path,
+                self.device,
+            )
+            return services_pb2.Empty()
+
         policy_class = get_policy_class(self.policy_type)
 
         start = time.perf_counter()
@@ -166,6 +191,7 @@ class PolicyServer(services_pb2_grpc.AsyncInferenceServicer):
             },
             postprocessor_overrides={"device_processor": device_override},
         )
+        self._loaded_policy_signature = requested_signature
 
         end = time.perf_counter()
 
